@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="he">
+<head>
+  <meta charset="UTF-8">
+  <title>משחק סירות תלת־ממד</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #b3e6ff; }
+    .damage3d {
+      position: absolute;
+      color: yellow;
+      font-size: 2em;
+      font-weight: bold;
+      pointer-events: none;
+      z-index: 100;
+      animation: up 0.7s linear;
+    }
+    .hpbar3d {
+      pointer-events: none;
+      position: absolute;
+      width: 60px;
+      height: 10px;
+      background: #333;
+      border: 1px solid #222;
+      border-radius: 5px;
+      overflow: hidden;
+      z-index: 101;
+    }
+    .hpbar-inner {
+      height: 100%;
+      transition: width 0.2s;
+    }
+    @keyframes up { from { opacity:1; top:0; } to { opacity:0; top:-40px; } }
+  </style>
+</head>
+<body>
+<script src="https://cdn.jsdelivr.net/npm/three@0.153.0/build/three.min.js"></script>
+<script>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xb3e6ff);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 10000);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// ים
+const sea = new THREE.Mesh(
+  new THREE.PlaneGeometry(10000, 10000, 10, 10),
+  new THREE.MeshPhongMaterial({color: 0x1e90ff, side: THREE.DoubleSide})
+);
+sea.rotation.x = -Math.PI/2;
+scene.add(sea);
+
+// תאורה
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(200, 400, 200);
+scene.add(sun);
+
+// איים
+function createSimpleIsland(x, z) {
+  const geo = new THREE.CylinderGeometry(30, 60, 10, 16);
+  const mat = new THREE.MeshLambertMaterial({color: 0xdeb887});
+  const island = new THREE.Mesh(geo, mat);
+  island.position.set(x, 5, z);
+  scene.add(island);
+}
+for(let i=0;i<15;i++) {
+  createSimpleIsland((Math.random()-0.5)*6000, (Math.random()-0.5)*6000);
+}
+
+// סירה
+function createShip(color) {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(12, 4, 32), new THREE.MeshLambertMaterial({color}));
+  body.position.y = 2;
+  group.add(body);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 16), new THREE.MeshLambertMaterial({color:0xaaaaaa}));
+  mast.position.y = 12;
+  group.add(mast);
+  const sail = new THREE.Mesh(new THREE.PlaneGeometry(10, 12), new THREE.MeshLambertMaterial({color:0xffffff, side:THREE.DoubleSide}));
+  sail.position.y = 12;
+  sail.position.z = -2;
+  sail.rotation.y = Math.PI/16;
+  group.add(sail);
+  // רובה
+  const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 8, 8), new THREE.MeshLambertMaterial({color:0x222222}));
+  gun.position.set(3, 3, 16);
+  gun.rotation.x = Math.PI/2;
+  group.add(gun);
+  group.userData.gun = gun;
+  // תותח
+  const cannon = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 10, 12), new THREE.MeshLambertMaterial({color:0x222222}));
+  cannon.position.set(-3, 3, 18);
+  cannon.rotation.x = Math.PI/2;
+  group.add(cannon);
+  group.userData.cannon = cannon;
+  return group;
+}
+
+// שחקן
+const player = createShip(0x0077ff);
+scene.add(player);
+player.position.set(0,0,0);
+player.rotation.y = 0;
+player.userData.hp = 100;
+player.userData.speed = 2.5;
+
+// בוטים
+const bots = [];
+for(let i=0;i<40;i++) {
+  const bot = createShip(0xff3333);
+  bot.position.set((Math.random()-0.5)*5000, 0, (Math.random()-0.5)*5000);
+  bot.rotation.y = Math.random()*Math.PI*2;
+  bot.userData.hp = 30;
+  bot.userData.speed = 1.5+Math.random()*0.7;
+  bot.userData.shootCooldown = 0;
+  bot.userData.cannonCooldown = 0;
+  bots.push(bot);
+  scene.add(bot);
+}
+
+// קליעים
+const bullets = [];
+const cannonballs = [];
+
+// דמג' תלת־ממדי
+function showDamage3D(obj, dmg, color='#ff0') {
+  const div = document.createElement('div');
+  div.className = 'damage3d';
+  div.innerText = '-' + dmg;
+  div.style.color = color;
+  document.body.appendChild(div);
+  function updatePos() {
+    const pos = obj.position.clone();
+    pos.y += 28;
+    const proj = pos.project(camera);
+    const x = (proj.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+    div.style.left = x + 'px';
+    div.style.top = y + 'px';
+  }
+  updatePos();
+  setTimeout(()=>div.remove(), 700);
+}
+
+// מד חיים תלת־ממדי
+function renderHpBars() {
+  document.querySelectorAll('.hpbar3d').forEach(e => e.remove());
+  showHpBar(player, player.userData.hp, 100, '#0077ff');
+  bots.forEach(bot => {
+    if(bot.userData.hp > 0) showHpBar(bot, bot.userData.hp, 30, '#ff3333');
+  });
+}
+function showHpBar(obj, hp, maxHp, color) {
+  const div = document.createElement('div');
+  div.className = 'hpbar3d';
+  const inner = document.createElement('div');
+  inner.className = 'hpbar-inner';
+  inner.style.width = Math.max(0, (hp/maxHp*100)) + '%';
+  inner.style.background = color;
+  div.appendChild(inner);
+  document.body.appendChild(div);
+  const pos = obj.position.clone();
+  pos.y += 34;
+  const proj = pos.project(camera);
+  const x = (proj.x * 0.5 + 0.5) * window.innerWidth - 30;
+  const y = (-proj.y * 0.5 + 0.5) * window.innerHeight - 30;
+  div.style.left = x + 'px';
+  div.style.top = y + 'px';
+}
+
+// ירי רובה (תמיד קדימה)
+function shootGun(ship, angle, power, showEffect) {
+  const gun = ship.userData.gun;
+  const pos = new THREE.Vector3();
+  gun.getWorldPosition(pos);
+  // תמיד קדימה: angle=0
+  const dir = new THREE.Vector3(-Math.sin(ship.rotation.y), 0.08 + power*0.08, -Math.cos(ship.rotation.y)).normalize();
+  const bullet = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 8, 8),
+    new THREE.MeshLambertMaterial({color:0x00ff00, emissive:0x00ff00})
+  );
+  bullet.position.copy(pos);
+  bullet.userData = {
+    velocity: dir.multiplyScalar(40*power),
+    life: 0,
+    owner: ship
+  };
+  scene.add(bullet);
+  bullets.push(bullet);
+  if(showEffect) {
+    const flash = new THREE.Mesh(
+      new THREE.SphereGeometry(2, 8, 8),
+      new THREE.MeshBasicMaterial({color:0x99ff99, transparent:true, opacity:0.7})
+    );
+    flash.position.copy(pos);
+    scene.add(flash);
+    setTimeout(()=>scene.remove(flash), 80);
+  }
+}
+
+// ירי תותח (תמיד קדימה)
+function shootCannon(ship, angle, power) {
+  const cannon = ship.userData.cannon;
+  const pos = new THREE.Vector3();
+  cannon.getWorldPosition(pos);
+  // תמיד קדימה: angle=0
+  const dir = new THREE.Vector3(-Math.sin(ship.rotation.y), 0.18 + power*0.12, -Math.cos(ship.rotation.y)).normalize();
+  const ball = new THREE.Mesh(
+    new THREE.SphereGeometry(2.2, 16, 16),
+    new THREE.MeshLambertMaterial({color:0xffff00, emissive:0xffaa00})
+  );
+  ball.position.copy(pos);
+  ball.userData = {
+    velocity: dir.multiplyScalar(22*power),
+    life: 0,
+    owner: ship
+  };
+  scene.add(ball);
+  cannonballs.push(ball);
+}
+
+// שליטה
+const keys = {};
+document.addEventListener('keydown', e => keys[e.code]=true);
+document.addEventListener('keyup', e => keys[e.code]=false);
+document.addEventListener('keydown', e => {
+  if(player.userData.hp <= 0) return;
+  if(e.code === 'Space' && !e.repeat) shootGun(player, 0, 1.2, true);
+  if(e.code === 'KeyQ' && !e.repeat) shootCannon(player, 0, 1.7);
+});
+
+// לולאת אנימציה
+function animate() {
+  requestAnimationFrame(animate);
+
+  // תנועת שחקן - רק אם חי
+  let moveSpeed = player.userData.speed;
+  if(player.userData.hp > 0) {
+    if(keys['KeyA']) player.rotation.y += 0.03;
+    if(keys['KeyD']) player.rotation.y -= 0.03;
+    if(keys['KeyW']) {
+      player.position.x -= Math.sin(player.rotation.y)*moveSpeed*1.2;
+      player.position.z -= Math.cos(player.rotation.y)*moveSpeed*1.2;
+    }
+    if(keys['KeyS']) {
+      player.position.x += Math.sin(player.rotation.y)*moveSpeed*0.8;
+      player.position.z += Math.cos(player.rotation.y)*moveSpeed*0.8;
+    }
+    if(typeof mouseDX !== 'undefined' && mouseDX) { player.rotation.y -= mouseDX*0.002; mouseDX = 0; }
+  }
+
+  // בוטים: תוקפים שחקן אם חי, אחרת בוט אחר (לא את עצמם), יורים תמיד קדימה
+  bots.forEach(bot => {
+    if (bot.userData.hp <= 0) return;
+    let target;
+    if (player.userData.hp > 0) {
+      target = player;
+    } else {
+      const others = bots.filter(b => b !== bot && b.userData.hp > 0);
+      if (others.length === 0) return;
+      target = others[Math.floor(Math.random() * others.length)];
+    }
+    let dx = target.position.x - bot.position.x;
+    let dz = target.position.z - bot.position.z;
+    let targetAngle = Math.atan2(-dx, -dz);
+    let diff = ((targetAngle - bot.rotation.y + Math.PI) % (2 * Math.PI)) - Math.PI;
+    bot.rotation.y += Math.sign(diff) * Math.min(Math.abs(diff), 0.03);
+    bot.position.x -= Math.sin(bot.rotation.y) * bot.userData.speed;
+    bot.position.z -= Math.cos(bot.rotation.y) * bot.userData.speed;
+    bot.userData.shootCooldown = Math.max(0, bot.userData.shootCooldown - 1);
+    bot.userData.cannonCooldown = Math.max(0, bot.userData.cannonCooldown - 1);
+    let dist = Math.sqrt(dx * dx + dz * dz);
+    if (
+      bot.userData.shootCooldown === 0 &&
+      dist < 120 &&
+      Math.abs(diff) < 0.2
+    ) {
+      shootGun(bot, 0, 1.2 + Math.random() * 0.5);
+      bot.userData.shootCooldown = 60 + Math.random() * 60;
+    }
+    if (
+      bot.userData.cannonCooldown === 0 &&
+      dist < 120 &&
+      Math.abs(diff) < 0.2
+    ) {
+      shootCannon(bot, 0, 1.2 + Math.random() * 0.5);
+      bot.userData.cannonCooldown = 120 + Math.random() * 60;
+    }
+  });
+
+  // קליעי רובה
+  for(let i=bullets.length-1;i>=0;i--) {
+    const bullet = bullets[i];
+    bullet.position.add(bullet.userData.velocity.clone().multiplyScalar(0.04));
+    bullet.userData.velocity.y -= 0.12;
+    bullet.userData.life += 0.04;
+    [player,...bots].forEach(ship=>{
+      if(ship.userData.hp>0 && bullet.userData.owner!==ship && bullet.position.distanceTo(ship.position)<7 && bullet.userData.life>0.1) {
+        ship.userData.hp -= 10;
+        showDamage3D(ship, 10, ship===player?'#f00':'#0f0');
+        if(ship.userData.hp<=0) scene.remove(ship);
+        scene.remove(bullet);
+        bullets.splice(i,1);
+      }
+    });
+    if(bullet.position.y<1) {
+      scene.remove(bullet);
+      bullets.splice(i,1);
+    }
+  }
+
+  // קליעי תותח
+  for(let i=cannonballs.length-1;i>=0;i--) {
+    const ball = cannonballs[i];
+    ball.position.add(ball.userData.velocity.clone().multiplyScalar(0.04));
+    ball.userData.velocity.y -= 0.25;
+    ball.userData.life += 0.04;
+    [player,...bots].forEach(ship=>{
+      if(ship.userData.hp>0 && ball.userData.owner!==ship && ball.position.distanceTo(ship.position)<8 && ball.userData.life>0.2) {
+        ship.userData.hp -= 15;
+        showDamage3D(ship, 15, ship===player?'#f00':'#ff0');
+        if(ship.userData.hp<=0) scene.remove(ship);
+        scene.remove(ball);
+        cannonballs.splice(i,1);
+      }
+    });
+    if(ball.position.y<1) {
+      scene.remove(ball);
+      cannonballs.splice(i,1);
+    }
+  }
+
+  // מצלמה
+  camera.position.lerp(new THREE.Vector3(player.position.x - Math.sin(player.rotation.y)*60, 40, player.position.z - Math.cos(player.rotation.y)*60), 0.1);
+  camera.lookAt(player.position.x, 10, player.position.z);
+
+  // הצג מד חיים
+  renderHpBars();
+
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
